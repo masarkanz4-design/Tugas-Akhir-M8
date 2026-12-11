@@ -1,0 +1,194 @@
+bot_teknis.py:
+
+import sqlite3
+import discord
+from discord.ext import commands
+from faq_data import FAQ_MENU
+
+TOKEN = "Token Bot"  # Ganti dengan token bot Discord Anda
+CHANNEL_CS = "customer-service"
+
+db = sqlite3.connect("laporan_error.db")
+
+# Membuat tabel dengan tambahan kolom status (default: Belum Selesai)
+db.execute("""CREATE TABLE IF NOT EXISTS laporan(
+ id INTEGER PRIMARY KEY AUTOINCREMENT,
+ user TEXT, 
+ masalah TEXT, 
+ status TEXT DEFAULT 'Belum Selesai',
+ waktu DATETIME DEFAULT CURRENT_TIMESTAMP
+)""")
+db.commit()
+
+intents = discord.Intents.default()
+intents.message_content = True
+bot = commands.Bot(command_prefix="!", intents=intents)
+
+
+class Tombol(discord.ui.Button):
+    def __init__(self, teks, aksi):
+        super().__init__(label=teks, style=discord.ButtonStyle.primary)
+        self.aksi = aksi
+
+    async def callback(self, interaction):
+        await self.aksi(interaction)
+
+
+class MenuKategori(discord.ui.View):
+    def __init__(self):
+        super().__init__(timeout=300)
+        for nama in FAQ_MENU:
+            async def buka(interaction, n=nama):
+                await interaction.response.edit_message(
+                    content=f"Pilih pertanyaan tentang **{n}**:",
+                    view=MenuPertanyaan(n)
+                )
+            self.add_item(Tombol(nama, buka))
+        self.add_item(Tombol("Pilihan saya tidak ada di sini", teruskan))
+
+
+class MenuPertanyaan(discord.ui.View):
+    def __init__(self, kategori):
+        super().__init__(timeout=300)
+        for pertanyaan, jawaban in FAQ_MENU[kategori].items():
+            async def jawab(interaction, p=pertanyaan, j=jawaban):
+                embed = discord.Embed(
+                    title=f"📚 {p}", description=j,
+                    color=discord.Color.green()
+                )
+                await interaction.response.edit_message(
+                    content="Apakah jawaban ini membantu?",
+                    embed=embed, view=MenuAkhir()
+                )
+            self.add_item(Tombol(pertanyaan, jawab))
+        self.add_item(Tombol("Pilihan saya tidak ada di sini", teruskan))
+
+
+class MenuAkhir(discord.ui.View):
+    def __init__(self):
+        super().__init__(timeout=300)
+        self.add_item(Tombol(
+            "Hubungi CS",
+            teruskan
+        ))
+
+
+async def teruskan(interaction):
+    masalah = f"Bantuan manual dari {interaction.user.mention}"
+    db.execute("INSERT INTO laporan(user, masalah) VALUES(?, ?)",
+               (str(interaction.user), masalah))
+    db.commit()
+
+    channel = discord.utils.get(
+        interaction.guild.text_channels, name=CHANNEL_CS
+    )
+
+    if channel:
+        await channel.send(
+            f"🆘 Bantuan manusia diperlukan oleh "
+            f"{interaction.user.mention}"
+        )
+
+    await interaction.response.send_message(
+        "✅ Permintaanmu sudah diteruskan ke Customer Service.",
+        ephemeral=True
+    )
+
+
+@bot.event
+async def on_ready():
+    print(f"{bot.user} berhasil online")
+
+
+@bot.command()
+async def mulai(ctx):
+    embed = discord.Embed(
+        title="🛠️ Pusat Bantuan",
+        description="Pilih kategori masalahmu:",
+        color=discord.Color.blue()
+    )
+    await ctx.send(embed=embed, view=MenuKategori())
+
+
+@bot.command()
+async def faq(ctx):
+    await mulai(ctx)
+
+
+@bot.command()
+@commands.has_permissions(administrator=True)
+async def cek_laporan(ctx):
+    # Mengambil ID, user, masalah, status, dan waktu dari database
+    data = db.execute(
+        "SELECT id, user, masalah, status, waktu FROM laporan"
+    ).fetchall()
+
+    if not data:
+        await ctx.send("Belum ada laporan.")
+        return
+
+    teks = "\n".join(
+        f"#{id} | **{user}** - {masalah} | Status: *{status}* ({waktu})"
+        for id, user, masalah, status, waktu in data
+    )
+    await ctx.send(f"📋 **Laporan CS:**\n{teks}")
+
+
+# --- FITUR BARU: Menandai laporan menjadi selesai ---
+@bot.command()
+@commands.has_permissions(administrator=True)
+async def selesai(ctx, laporan_id: int):
+    # Cek apakah laporan dengan ID tersebut ada
+    cursor = db.execute("SELECT id FROM laporan WHERE id = ?", (laporan_id,))
+    laporan = cursor.fetchone()
+
+    if not laporan:
+        await ctx.send(f"❌ Laporan dengan ID #{laporan_id} tidak ditemukan.")
+        return
+
+    # Update status laporan menjadi 'Selesai'
+    db.execute("UPDATE laporan SET status = 'Selesai' WHERE id = ?", (laporan_id,))
+    db.commit()
+
+    await ctx.send(f"✅ Laporan dengan ID **#{laporan_id}** telah ditandai sebagai **Selesai**.")
+
+
+bot.run(TOKEN)
+
+faq_data.py:
+
+FAQ_MENU = {
+    "Website": {
+        "Website tidak bisa dibuka":
+            "Coba muat ulang halaman atau gunakan browser lain.",
+        "Website sangat lambat":
+            "Periksa koneksi internet, lalu coba kembali.",
+        "Error saat login":
+            "Pastikan email dan kata sandi sudah benar."
+    },
+    "Pembayaran": {
+        "Pembayaran gagal":
+            "Pastikan saldo mencukupi dan data pembayaran benar.",
+        "Saldo terpotong":
+            "Simpan bukti pembayaran dan hubungi CS.",
+        "Metode pembayaran":
+            "Silakan pilih metode pembayaran lain saat checkout."
+    },
+    "Produk": {
+        "Produk tidak tersedia":
+            "Produk mungkin sedang habis. Coba periksa kembali nanti.",
+        "Produk rusak":
+            "Simpan bukti pembelian dan hubungi bagian penjualan.",
+        "Detail produk":
+            "Detail produk tersedia pada halaman produk."
+    },
+    "Pengiriman": {
+        "Pesanan belum sampai":
+            "Periksa nomor resi dan status dari jasa ekspedisi.",
+        "Mengubah alamat":
+            "Segera hubungi bagian penjualan sebelum dikirim."
+    }
+}
+
+.en:
+DISCORD_TOKEN = "Token Bot"
